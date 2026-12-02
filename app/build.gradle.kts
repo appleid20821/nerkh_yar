@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.storepricer.vnrkxp"
+    applicationId = "com.coretech.storepricer.vnrkxp"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
