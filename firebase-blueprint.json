@@ -1,0 +1,391 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Store-level USD-to-IRR rate, rounding step, and sequential product code counter.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Display name of the user's store."
+        },
+        "currentUsdRateRial": {
+          "type": "integer",
+          "description": "Current USD to Iranian Rial exchange rate."
+        },
+        "previousUsdRateRial": {
+          "type": "integer",
+          "description": "Previous USD to Iranian Rial exchange rate for delta display."
+        },
+        "roundingStepRial": {
+          "type": "integer",
+          "description": "Price rounding step in Rials (1, 1000, 10000, 50000, or 100000)."
+        },
+        "nextProductCode": {
+          "type": "integer",
+          "description": "Next sequential product code starting from 1."
+        },
+        "rateUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last USD rate update (submitted via FieldValue.serverTimestamp())."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of document creation (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "storeName",
+        "currentUsdRateRial",
+        "previousUsdRateRial",
+        "roundingStepRial",
+        "nextProductCode",
+        "rateUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Store product with immutable sequential code starting at 1, USD-indexed pricing, barcode, and stock tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "code": {
+          "type": "integer",
+          "description": "Auto-assigned sequential product code starting from 1."
+        },
+        "name": {
+          "type": "string",
+          "description": "Product name."
+        },
+        "category": {
+          "type": "string",
+          "description": "Product category label."
+        },
+        "usdValue": {
+          "type": "number",
+          "description": "Base USD value used to compute daily Rial price proportionally."
+        },
+        "initialPriceRial": {
+          "type": "integer",
+          "description": "Reference Rial price at the time the product was last priced."
+        },
+        "initialRateRial": {
+          "type": "integer",
+          "description": "Reference USD rate in Rials at the time the product was last priced."
+        },
+        "barcode": {
+          "type": "string",
+          "description": "Optional scanned or manual product barcode."
+        },
+        "stockQuantity": {
+          "type": "integer",
+          "description": "Current inventory stock count."
+        },
+        "minStockThreshold": {
+          "type": "integer",
+          "description": "Threshold at or below which low/out-of-stock alert fires."
+        },
+        "stockAlertEnabled": {
+          "type": "boolean",
+          "description": "Whether stock shortage alerts are active for this product."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "code",
+        "name",
+        "category",
+        "usdValue",
+        "initialPriceRial",
+        "initialRateRial",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RateHistoryEntry": {
+      "title": "RateHistoryEntry",
+      "description": "Immutable daily USD-to-IRR rate update log entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "oldRateRial": {
+          "type": "integer",
+          "description": "Previous USD rate in Rials."
+        },
+        "newRateRial": {
+          "type": "integer",
+          "description": "Updated USD rate in Rials."
+        },
+        "changePercent": {
+          "type": "number",
+          "description": "Percentage change between old and new rate."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note describing the rate change."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the rate change (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "oldRateRial",
+        "newRateRial",
+        "changePercent",
+        "note",
+        "createdAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable stock IN/OUT movement audit entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "productId": {
+          "type": "string",
+          "description": "Target product document ID."
+        },
+        "productCode": {
+          "type": "integer",
+          "description": "Target product sequential code."
+        },
+        "productName": {
+          "type": "string",
+          "description": "Target product name snapshot."
+        },
+        "movementType": {
+          "type": "string",
+          "enum": ["IN", "OUT", "ADJUST"],
+          "description": "Movement direction: IN, OUT, or ADJUST."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Quantity moved (>= 1)."
+        },
+        "resultingStock": {
+          "type": "integer",
+          "description": "Stock quantity after applying this movement."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional movement note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "productId",
+        "productCode",
+        "productName",
+        "movementType",
+        "quantity",
+        "resultingStock",
+        "note",
+        "createdAt"
+      ]
+    },
+    "CheckEntry": {
+      "title": "CheckEntry",
+      "description": "Payable or receivable store check with due-date tracking and alert lead days.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "checkNumber": {
+          "type": "string",
+          "description": "Cheque serial number."
+        },
+        "checkType": {
+          "type": "string",
+          "enum": ["PAYABLE", "RECEIVABLE"],
+          "description": "Whether check is payable or receivable."
+        },
+        "partyName": {
+          "type": "string",
+          "description": "Counterparty name."
+        },
+        "bankName": {
+          "type": "string",
+          "description": "Issuing bank name."
+        },
+        "amountRial": {
+          "type": "integer",
+          "description": "Cheque amount in Iranian Rials."
+        },
+        "dueDateEpochMillis": {
+          "type": "integer",
+          "description": "Due date in UTC epoch milliseconds."
+        },
+        "dueDateLabel": {
+          "type": "string",
+          "description": "Formatted due date label."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "CLEARED", "RETURNED"],
+          "description": "Cheque settlement status."
+        },
+        "alertDaysBefore": {
+          "type": "integer",
+          "description": "Days before due date to alert."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "checkNumber",
+        "checkType",
+        "partyName",
+        "bankName",
+        "amountRial",
+        "dueDateEpochMillis",
+        "dueDateLabel",
+        "status",
+        "alertDaysBefore",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreReminder": {
+      "title": "StoreReminder",
+      "description": "Custom reminder scheduled for a specific date and time.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Reminder title."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional reminder details."
+        },
+        "remindAtEpochMillis": {
+          "type": "integer",
+          "description": "Scheduled date/time in UTC epoch milliseconds."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the reminder has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "note",
+        "remindAtEpochMillis",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/StoreSettings"
+      },
+      "description": "User store configuration document (settingId = 'store')."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": {
+        "$ref": "#/entities/Product"
+      },
+      "description": "User's store product catalog indexed by sequential code starting from 1."
+    },
+    "/users/{userId}/rateHistory/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/RateHistoryEntry"
+      },
+      "description": "Historical log of daily USD-to-IRR exchange rate adjustments."
+    },
+    "/users/{userId}/stockMovements/{movementId}": {
+      "schema": {
+        "$ref": "#/entities/StockMovement"
+      },
+      "description": "Audit log of inventory stock IN/OUT movements."
+    },
+    "/users/{userId}/checks/{checkId}": {
+      "schema": {
+        "$ref": "#/entities/CheckEntry"
+      },
+      "description": "User's payable and receivable checks with due date alerts."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": {
+        "$ref": "#/entities/StoreReminder"
+      },
+      "description": "Custom reminders for specific dates."
+    }
+  }
+}

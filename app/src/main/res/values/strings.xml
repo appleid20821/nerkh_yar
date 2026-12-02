@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">نرخ‌یار</string>
+    <string name="app_tagline">کددهی، انبارداری، چک و قیمت‌گذاری روزانه با دلار</string>
+    <string name="sign_in_with_google">ورود با حساب گوگل</string>
+    <string name="nav_catalog">کالا و انبار</string>
+    <string name="nav_rate">نرخ دلار</string>
+    <string name="nav_checks">چک و یادآور</string>
+    <string name="nav_tools">گروهی و تنظیمات</string>
+    <string name="add_product">افزودن محصول</string>
+    <string name="change_usd_rate">تغییر نرخ دلار</string>
+    <string name="copy_price_list">کپی لیست قیمت</string>
+    <string name="sign_out">خروج از حساب</string>
+</resources>

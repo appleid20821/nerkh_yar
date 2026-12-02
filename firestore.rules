@@ -1,0 +1,368 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable security primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // Validation helper: StoreSettings
+    function isValidStoreSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.storeName is string &&
+             data.storeName.size() >= 1 &&
+             data.storeName.size() <= 80 &&
+             data.currentUsdRateRial is int &&
+             data.currentUsdRateRial >= 1 &&
+             data.currentUsdRateRial <= 1000000000 &&
+             data.previousUsdRateRial is int &&
+             data.previousUsdRateRial >= 1 &&
+             data.previousUsdRateRial <= 1000000000 &&
+             data.roundingStepRial is int &&
+             data.roundingStepRial in [1, 1000, 10000, 50000, 100000] &&
+             data.nextProductCode is int &&
+             data.nextProductCode >= 1 &&
+             data.nextProductCode <= 10000000 &&
+             isValidTimestamp(data.rateUpdatedAt) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation helper: Product (supports optional barcode & stock fields for backward parity)
+    function isValidProduct(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.code is int &&
+             data.code >= 1 &&
+             data.code <= 10000000 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 60 &&
+             (data.usdValue is int || data.usdValue is float) &&
+             data.usdValue > 0 &&
+             data.usdValue <= 1000000000 &&
+             data.initialPriceRial is int &&
+             data.initialPriceRial >= 0 &&
+             data.initialPriceRial <= 1000000000000 &&
+             data.initialRateRial is int &&
+             data.initialRateRial >= 1 &&
+             data.initialRateRial <= 1000000000 &&
+             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64)) &&
+             (!('stockQuantity' in data) || (data.stockQuantity is int && data.stockQuantity >= 0 && data.stockQuantity <= 10000000)) &&
+             (!('minStockThreshold' in data) || (data.minStockThreshold is int && data.minStockThreshold >= 0 && data.minStockThreshold <= 10000000)) &&
+             (!('stockAlertEnabled' in data) || data.stockAlertEnabled is bool) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation helper: RateHistoryEntry
+    function isValidRateHistory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.oldRateRial is int &&
+             data.oldRateRial >= 1 &&
+             data.oldRateRial <= 1000000000 &&
+             data.newRateRial is int &&
+             data.newRateRial >= 1 &&
+             data.newRateRial <= 1000000000 &&
+             (data.changePercent is int || data.changePercent is float) &&
+             data.changePercent >= -99.9 &&
+             data.changePercent <= 10000 &&
+             data.note is string &&
+             data.note.size() <= 120 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // Validation helper: StockMovement
+    function isValidStockMovement(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.productId is string &&
+             data.productId.size() >= 1 &&
+             data.productId.size() <= 128 &&
+             data.productCode is int &&
+             data.productCode >= 1 &&
+             data.productCode <= 10000000 &&
+             data.productName is string &&
+             data.productName.size() >= 1 &&
+             data.productName.size() <= 120 &&
+             data.movementType is string &&
+             data.movementType in ['IN', 'OUT', 'ADJUST'] &&
+             data.quantity is int &&
+             data.quantity >= 1 &&
+             data.quantity <= 10000000 &&
+             data.resultingStock is int &&
+             data.resultingStock >= 0 &&
+             data.resultingStock <= 10000000 &&
+             data.note is string &&
+             data.note.size() <= 120 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // Validation helper: CheckEntry
+    function isValidCheckEntry(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.checkNumber is string &&
+             data.checkNumber.size() >= 1 &&
+             data.checkNumber.size() <= 40 &&
+             data.checkType is string &&
+             data.checkType in ['PAYABLE', 'RECEIVABLE'] &&
+             data.partyName is string &&
+             data.partyName.size() >= 1 &&
+             data.partyName.size() <= 80 &&
+             data.bankName is string &&
+             data.bankName.size() <= 60 &&
+             data.amountRial is int &&
+             data.amountRial >= 1 &&
+             data.amountRial <= 100000000000 &&
+             data.dueDateEpochMillis is int &&
+             data.dueDateEpochMillis >= 0 &&
+             data.dueDateLabel is string &&
+             data.dueDateLabel.size() >= 1 &&
+             data.dueDateLabel.size() <= 40 &&
+             data.status is string &&
+             data.status in ['PENDING', 'CLEARED', 'RETURNED'] &&
+             data.alertDaysBefore is int &&
+             data.alertDaysBefore >= 0 &&
+             data.alertDaysBefore <= 30 &&
+             data.note is string &&
+             data.note.size() <= 120 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Validation helper: StoreReminder
+    function isValidStoreReminder(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 100 &&
+             data.note is string &&
+             data.note.size() <= 200 &&
+             data.remindAtEpochMillis is int &&
+             data.remindAtEpochMillis >= 0 &&
+             data.completed is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Store settings document (/users/{userId}/settings/store)
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       settingId == 'store' &&
+                       incoming().keys().hasAll([
+                         'userId', 'storeName', 'currentUsdRateRial', 'previousUsdRateRial',
+                         'roundingStepRial', 'nextProductCode', 'rateUpdatedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'storeName', 'currentUsdRateRial', 'previousUsdRateRial',
+                         'roundingStepRial', 'nextProductCode', 'rateUpdatedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidStoreSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       settingId == 'store' &&
+                       isValidStoreSettings(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().nextProductCode >= existing().nextProductCode &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['nextProductCode', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['currentUsdRateRial', 'previousUsdRateRial', 'rateUpdatedAt', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'roundingStepRial', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'storeName', 'roundingStepRial', 'currentUsdRateRial', 'previousUsdRateRial', 'rateUpdatedAt', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if false;
+    }
+
+    // Store product catalog (/users/{userId}/products/{productId})
+    match /users/{userId}/products/{productId} {
+      allow get: if isOwner(userId) && isValidId(productId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(productId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'code', 'name', 'category', 'usdValue',
+                         'initialPriceRial', 'initialRateRial', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'code', 'name', 'category', 'usdValue',
+                         'initialPriceRial', 'initialRateRial',
+                         'barcode', 'stockQuantity', 'minStockThreshold', 'stockAlertEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidProduct(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(productId) &&
+                       isValidProduct(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().code == existing().code &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'category', 'usdValue', 'initialPriceRial', 'initialRateRial',
+                           'barcode', 'stockQuantity', 'minStockThreshold', 'stockAlertEnabled',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'stockQuantity', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(productId);
+    }
+
+    // Daily USD-to-IRR rate history (/users/{userId}/rateHistory/{historyId})
+    match /users/{userId}/rateHistory/{historyId} {
+      allow get: if isOwner(userId) && isValidId(historyId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(historyId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'oldRateRial', 'newRateRial', 'changePercent', 'note', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'oldRateRial', 'newRateRial', 'changePercent', 'note', 'createdAt'
+                       ]) &&
+                       isValidRateHistory(incoming(), userId);
+
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(historyId);
+    }
+
+    // Inventory stock IN/OUT log (/users/{userId}/stockMovements/{movementId})
+    match /users/{userId}/stockMovements/{movementId} {
+      allow get: if isOwner(userId) && isValidId(movementId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(movementId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'productId', 'productCode', 'productName',
+                         'movementType', 'quantity', 'resultingStock', 'note', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'productId', 'productCode', 'productName',
+                         'movementType', 'quantity', 'resultingStock', 'note', 'createdAt'
+                       ]) &&
+                       isValidStockMovement(incoming(), userId);
+
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(movementId);
+    }
+
+    // Store checks (/users/{userId}/checks/{checkId})
+    match /users/{userId}/checks/{checkId} {
+      allow get: if isOwner(userId) && isValidId(checkId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(checkId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'checkNumber', 'checkType', 'partyName', 'bankName',
+                         'amountRial', 'dueDateEpochMillis', 'dueDateLabel', 'status',
+                         'alertDaysBefore', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'checkNumber', 'checkType', 'partyName', 'bankName',
+                         'amountRial', 'dueDateEpochMillis', 'dueDateLabel', 'status',
+                         'alertDaysBefore', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCheckEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(checkId) &&
+                       isValidCheckEntry(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'checkNumber', 'checkType', 'partyName', 'bankName',
+                           'amountRial', 'dueDateEpochMillis', 'dueDateLabel',
+                           'status', 'alertDaysBefore', 'note', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(checkId);
+    }
+
+    // Specific-date reminders (/users/{userId}/reminders/{reminderId})
+    match /users/{userId}/reminders/{reminderId} {
+      allow get: if isOwner(userId) && isValidId(reminderId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'note', 'remindAtEpochMillis', 'completed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'note', 'remindAtEpochMillis', 'completed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidStoreReminder(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(reminderId) &&
+                       isValidStoreReminder(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'note', 'remindAtEpochMillis', 'completed', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'completed', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(reminderId);
+    }
+  }
+}

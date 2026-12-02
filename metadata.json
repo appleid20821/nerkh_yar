@@ -1,0 +1,6 @@
+{
+  "name": "نرخ‌یار",
+  "description": "مدیریت لیست محصولات فروشگاه با کددهی خودکار از ۱ و به‌روزرسانی روزانه قیمت ریالی بر اساس نرخ دلار",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
