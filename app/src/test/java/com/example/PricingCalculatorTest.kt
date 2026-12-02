@@ -6,6 +6,9 @@ import com.example.data.model.CheckStatus
 import com.example.data.model.PersianDateUtils
 import com.example.data.model.PricingCalculator
 import com.example.data.model.Product
+import com.example.data.model.SaleInvoice
+import com.example.data.model.SaleLineItem
+import com.example.data.model.SalePaymentMethod
 import com.example.data.model.StoreReminder
 import com.example.ui.theme.SeasonTheme
 import org.junit.Assert.assertEquals
@@ -109,5 +112,36 @@ class PricingCalculatorTest {
         assertEquals(SeasonTheme.SPRING, SeasonTheme.WINTER.next())
         assertEquals(SeasonTheme.AUTUMN, SeasonTheme.fromKey("autumn"))
         assertEquals(SeasonTheme.SPRING, SeasonTheme.fromKey("unknown"))
+    }
+
+    @Test
+    fun saleInvoiceSearchMatchesBuyerNamePhoneInvoiceNumberAndItems() {
+        val sale = SaleInvoice(
+            invoiceNumber = 14L,
+            buyerName = "علی رضایی",
+            buyerPhone = "09123456789",
+            items = listOf(
+                SaleLineItem(
+                    productCode = 2L,
+                    productName = "کفش ورزشی",
+                    quantity = 2L,
+                    unitPriceRial = 1_500_000L,
+                    lineTotalRial = 3_000_000L,
+                )
+            ),
+            totalRial = 3_000_000L,
+            paymentMethod = SalePaymentMethod.CHECK.code,
+            checkNumber = "445566",
+        )
+
+        assertEquals(SalePaymentMethod.CHECK, sale.resolvedPaymentMethod())
+        assertEquals(2L, sale.totalQuantity())
+        assertTrue(sale.matchesSearchQuery("علی"))
+        assertTrue(sale.matchesSearchQuery("رضایی"))
+        assertTrue(sale.matchesSearchQuery("۰۹۱۲۳۴۵"))
+        assertTrue(sale.matchesSearchQuery("#۱۴"))
+        assertTrue(sale.matchesSearchQuery("4455"))
+        assertTrue(sale.matchesSearchQuery("کفش"))
+        assertFalse(sale.matchesSearchQuery("محمدی"))
     }
 }

@@ -13,6 +13,9 @@ import com.example.data.model.PricingCalculator
 import com.example.data.model.Product
 import com.example.data.model.ProductSortOption
 import com.example.data.model.RateHistoryEntry
+import com.example.data.model.SaleInvoice
+import com.example.data.model.SaleLineItem
+import com.example.data.model.SalePaymentMethod
 import com.example.data.model.StockMovement
 import com.example.data.model.StoreReminder
 import com.example.data.model.StoreSettings
@@ -45,6 +48,8 @@ data class StoreDashboardData(
     val stockMovements: List<StockMovement>,
     val checks: List<CheckEntry>,
     val reminders: List<StoreReminder>,
+    val allSales: List<SaleInvoice>,
+    val filteredSales: List<SaleInvoice>,
     val outOfStockProducts: List<Product>,
     val lowStockProducts: List<Product>,
     val dueAlertChecks: List<CheckEntry>,
@@ -52,6 +57,8 @@ data class StoreDashboardData(
     val searchQuery: String,
     val selectedCategory: String?,
     val sortOption: ProductSortOption,
+    val salesSearchQuery: String,
+    val salesPaymentFilter: SalePaymentMethod?,
 ) {
     val totalActiveAlertsCount: Int
         get() = outOfStockProducts.size + lowStockProducts.size + dueAlertChecks.size + dueReminders.size
@@ -71,6 +78,9 @@ class StoreViewModel(
     private val _sortOption = MutableStateFlow(ProductSortOption.CODE_ASC)
     val sortOption: StateFlow<ProductSortOption> = _sortOption.asStateFlow()
 
+    private val _salesSearchQuery = MutableStateFlow("")
+    private val _salesPaymentFilter = MutableStateFlow<SalePaymentMethod?>(null)
+
     private val _isMutating = MutableStateFlow(false)
     val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
 
@@ -86,9 +96,12 @@ class StoreViewModel(
         repository.observeStockMovements(currentUserId),
         repository.observeChecks(currentUserId),
         repository.observeReminders(currentUserId),
+        repository.observeSales(currentUserId),
         _searchQuery,
         _selectedCategory,
         _sortOption,
+        _salesSearchQuery,
+        _salesPaymentFilter,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val settings = values[0] as StoreSettings?
@@ -102,9 +115,13 @@ class StoreViewModel(
         val checks = values[4] as List<CheckEntry>
         @Suppress("UNCHECKED_CAST")
         val reminders = values[5] as List<StoreReminder>
-        val query = values[6] as String
-        val category = values[7] as String?
-        val sort = values[8] as ProductSortOption
+        @Suppress("UNCHECKED_CAST")
+        val sales = values[6] as List<SaleInvoice>
+        val query = values[7] as String
+        val category = values[8] as String?
+        val sort = values[9] as ProductSortOption
+        val salesQuery = values[10] as String
+        val salesFilter = values[11] as SalePaymentMethod?
 
         if (settings == null && !initAttempted) {
             initAttempted = true
@@ -144,6 +161,11 @@ class StoreViewModel(
                 }
             }
 
+        val filteredSales = sales.filter { sale ->
+            val matchesMethod = salesFilter == null || sale.resolvedPaymentMethod() == salesFilter
+            matchesMethod && sale.matchesSearchQuery(salesQuery)
+        }
+
         val now = System.currentTimeMillis()
         val outOfStock = products.filter { it.isOutOfStockAlertActive() }
         val lowStock = products.filter { it.isLowStockAlertActive() }
@@ -160,6 +182,8 @@ class StoreViewModel(
                 stockMovements = movements,
                 checks = checks,
                 reminders = reminders,
+                allSales = sales,
+                filteredSales = filteredSales,
                 outOfStockProducts = outOfStock,
                 lowStockProducts = lowStock,
                 dueAlertChecks = dueChecks,
@@ -167,6 +191,8 @@ class StoreViewModel(
                 searchQuery = query,
                 selectedCategory = category,
                 sortOption = sort,
+                salesSearchQuery = salesQuery,
+                salesPaymentFilter = salesFilter,
             )
         ) as UiState<StoreDashboardData>
     }
@@ -195,6 +221,14 @@ class StoreViewModel(
 
     fun onSortOptionSelected(option: ProductSortOption) {
         _sortOption.value = option
+    }
+
+    fun onSalesSearchQueryChange(query: String) {
+        _salesSearchQuery.value = query
+    }
+
+    fun onSalesPaymentFilterSelected(method: SalePaymentMethod?) {
+        _salesPaymentFilter.value = method
     }
 
     fun addSingleProduct(
@@ -641,6 +675,111 @@ class StoreViewModel(
                 .onFailure { err ->
                     _events.tryEmit(err.localizedMessage ?: "خطا در حذف سابقه")
                 }
+        }
+    }
+
+    fun saveSale(
+        editingSaleId: String?,
+        buyerName: String,
+        buyerPhone: String,
+        items: List<SaleLineItem>,
+        paymentMethod: SalePaymentMethod,
+        checkNumber: String,
+        checkBankName: String,
+        checkDueDateEpochMillis: Long,
+        checkDueDateLabel: String,
+        checkAlertDaysBefore: Long,
+        saleDateEpochMillis: Long,
+        note: String,
+        deductStock: Boolean,
+        onSaved: (SaleInvoice) -> Unit = {},
+    ) {
+        if (buyerName.trim().isEmpty()) {
+            _events.tryEmit("نام خریدار را وارد کنید.")
+            return
+        }
+        if (items.isEmpty()) {
+            _events.tryEmit("حداقل یک کالا به فاکتور اضافه کنید.")
+            return
+        }
+        if (paymentMethod == SalePaymentMethod.CHECK && checkNumber.trim().isEmpty()) {
+            _events.tryEmit("برای پرداخت چکی، شماره چک را وارد کنید.")
+            return
+        }
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = if (editingSaleId == null) {
+                repository.createSale(
+                    userId = currentUserId,
+                    buyerName = buyerName,
+                    buyerPhone = buyerPhone,
+                    items = items,
+                    paymentMethod = paymentMethod,
+                    checkNumber = checkNumber,
+                    checkBankName = checkBankName,
+                    checkDueDateEpochMillis = checkDueDateEpochMillis,
+                    checkDueDateLabel = checkDueDateLabel,
+                    checkAlertDaysBefore = checkAlertDaysBefore,
+                    saleDateEpochMillis = saleDateEpochMillis,
+                    note = note,
+                    deductStock = deductStock,
+                )
+            } else {
+                repository.updateSale(
+                    userId = currentUserId,
+                    saleId = editingSaleId,
+                    buyerName = buyerName,
+                    buyerPhone = buyerPhone,
+                    items = items,
+                    paymentMethod = paymentMethod,
+                    checkNumber = checkNumber,
+                    checkBankName = checkBankName,
+                    checkDueDateEpochMillis = checkDueDateEpochMillis,
+                    checkDueDateLabel = checkDueDateLabel,
+                    checkAlertDaysBefore = checkAlertDaysBefore,
+                    saleDateEpochMillis = saleDateEpochMillis,
+                    note = note,
+                )
+            }
+            _isMutating.value = false
+
+            result.onSuccess { saved ->
+                val msg = if (editingSaleId == null) {
+                    val checkSuffix = if (paymentMethod == SalePaymentMethod.CHECK) " و چک دریافتی ثبت شد" else ""
+                    "فاکتور شماره ${PersianFormat.formatCode(saved.invoiceNumber)} برای «${saved.buyerName}» صادر$checkSuffix."
+                } else {
+                    "فاکتور شماره ${PersianFormat.formatCode(saved.invoiceNumber)} ویرایش و ذخیره شد."
+                }
+                _events.tryEmit(msg)
+                onSaved(saved)
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "خطا در ثبت فاکتور فروش")
+            }
+        }
+    }
+
+    fun deleteSale(
+        sale: SaleInvoice,
+        deleteLinkedCheck: Boolean = false,
+        onDeletedCheckId: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            val res = repository.deleteSale(
+                userId = currentUserId,
+                saleId = sale.id,
+                deleteLinkedCheck = deleteLinkedCheck,
+            )
+            _isMutating.value = false
+            res.onSuccess { deletedCheckId ->
+                if (!deletedCheckId.isNullOrBlank()) {
+                    onDeletedCheckId(deletedCheckId)
+                }
+                _events.tryEmit("فاکتور شماره ${PersianFormat.formatCode(sale.invoiceNumber)} حذف شد.")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "خطا در حذف فاکتور")
+            }
         }
     }
 

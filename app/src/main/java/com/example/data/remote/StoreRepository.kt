@@ -10,6 +10,9 @@ import com.example.data.model.MovementType
 import com.example.data.model.PricingCalculator
 import com.example.data.model.Product
 import com.example.data.model.RateHistoryEntry
+import com.example.data.model.SaleInvoice
+import com.example.data.model.SaleLineItem
+import com.example.data.model.SalePaymentMethod
 import com.example.data.model.StockMovement
 import com.example.data.model.StoreReminder
 import com.example.data.model.StoreSettings
@@ -52,6 +55,7 @@ class StoreRepository(
     private fun stockMovementsCol(uid: String) = userDoc(uid).collection("stockMovements")
     private fun checksCol(uid: String) = userDoc(uid).collection("checks")
     private fun remindersCol(uid: String) = userDoc(uid).collection("reminders")
+    private fun salesCol(uid: String) = userDoc(uid).collection("sales")
 
     fun observeStoreSettings(userId: String): Flow<StoreSettings?> = flow {
         val uid = requireUserId()
@@ -173,6 +177,27 @@ class StoreRepository(
                 .map { snapshot ->
                     snapshot.toObjects(
                         StoreReminder::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfSignedIn(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    fun observeSales(userId: String): Flow<List<SaleInvoice>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "عدم تطابق شناسه کاربر" }
+        val path = "users/$userId/sales"
+        emitAll(
+            salesCol(userId)
+                .orderBy("invoiceNumber", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SaleInvoice::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
@@ -933,6 +958,453 @@ class StoreRepository(
             require(historyId.isNotBlank())
             rateHistoryCol(uid).document(historyId).delete().await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createSale(
+        userId: String,
+        buyerName: String,
+        buyerPhone: String,
+        items: List<SaleLineItem>,
+        paymentMethod: SalePaymentMethod,
+        checkNumber: String = "",
+        checkBankName: String = "",
+        checkDueDateEpochMillis: Long = 0L,
+        checkDueDateLabel: String = "",
+        checkAlertDaysBefore: Long = 2L,
+        saleDateEpochMillis: Long = System.currentTimeMillis(),
+        note: String = "",
+        deductStock: Boolean = true,
+    ): Result<SaleInvoice> {
+        val path = "users/$userId/sales"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val cleanBuyer = buyerName.trim().take(100)
+            require(cleanBuyer.isNotEmpty()) { "نام خریدار نمی‌تواند خالی باشد." }
+            val cleanPhone = PricingCalculator.normalizeDigits(buyerPhone).trim().take(30)
+            val cleanItems = items
+                .filter { it.productName.isNotBlank() && it.quantity > 0L && it.unitPriceRial > 0L }
+                .take(100)
+                .map { item ->
+                    val safeQty = item.quantity.coerceIn(1L, 10_000_000L)
+                    val safeUnit = item.unitPriceRial.coerceIn(1L, 10_000_000_000L)
+                    val safeTotal = (safeQty * safeUnit).coerceIn(1L, 100_000_000_000L)
+                    item.copy(
+                        productId = item.productId.take(128),
+                        productCode = item.productCode.coerceAtLeast(0L),
+                        productName = item.productName.trim().take(120),
+                        quantity = safeQty,
+                        unitPriceRial = safeUnit,
+                        lineTotalRial = safeTotal,
+                    )
+                }
+            require(cleanItems.isNotEmpty()) { "حداقل یک کالا باید در فاکتور ثبت شود." }
+
+            val totalRial = cleanItems.sumOf { it.lineTotalRial }.coerceIn(1L, 100_000_000_000L)
+            val cleanCheckNum = if (paymentMethod == SalePaymentMethod.CHECK) {
+                PricingCalculator.normalizeDigits(checkNumber).trim().take(40).also {
+                    require(it.isNotEmpty()) { "برای پرداخت چکی، شماره چک الزامی است." }
+                }
+            } else ""
+            val cleanBank = if (paymentMethod == SalePaymentMethod.CHECK) checkBankName.trim().take(60) else ""
+            val safeCheckDueMillis = if (paymentMethod == SalePaymentMethod.CHECK) checkDueDateEpochMillis.coerceAtLeast(0L) else 0L
+            val cleanCheckDueLabel = if (paymentMethod == SalePaymentMethod.CHECK) {
+                checkDueDateLabel.trim().ifBlank { "سررسید ثبت‌شده" }.take(40)
+            } else ""
+            val safeAlertDays = checkAlertDaysBefore.coerceIn(0L, 30L)
+            val safeSaleDate = saleDateEpochMillis.coerceAtLeast(0L)
+            val cleanNote = note.trim().take(200)
+
+            val storeRef = storeDoc(uid)
+            val saleRef = salesCol(uid).document()
+            val checkRef = if (paymentMethod == SalePaymentMethod.CHECK) checksCol(uid).document() else null
+
+            val productIdsToDeduct = if (deductStock) {
+                cleanItems.mapNotNull { it.productId.takeIf(String::isNotBlank) }.distinct()
+            } else {
+                emptyList()
+            }
+            val productRefs = productIdsToDeduct.associateWith { pid -> productsCol(uid).document(pid) }
+
+            val createdInvoice = db.runTransaction { tx ->
+                // 1. All reads MUST occur before any writes
+                val storeSnap = tx.get(storeRef)
+                val productSnaps = productRefs.mapValues { (_, ref) -> tx.get(ref) }
+
+                val invoiceNum = if (storeSnap.exists()) {
+                    (storeSnap.getLong("nextInvoiceNumber") ?: 1L).coerceAtLeast(1L)
+                } else {
+                    1L
+                }
+
+                // 2. Store settings update / creation
+                if (!storeSnap.exists()) {
+                    tx.set(
+                        storeRef,
+                        mapOf(
+                            "userId" to uid,
+                            "storeName" to "فروشگاه من",
+                            "currentUsdRateRial" to 3_000_000L,
+                            "previousUsdRateRial" to 3_000_000L,
+                            "roundingStepRial" to 1L,
+                            "nextProductCode" to 1L,
+                            "nextInvoiceNumber" to invoiceNum + 1L,
+                            "rateUpdatedAt" to FieldValue.serverTimestamp(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                } else {
+                    tx.update(
+                        storeRef,
+                        mapOf(
+                            "nextInvoiceNumber" to invoiceNum + 1L,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+
+                // 3. Optional inventory deduction for stocked items
+                if (deductStock) {
+                    val qtyByProductId = cleanItems
+                        .filter { it.productId.isNotBlank() }
+                        .groupBy { it.productId }
+                        .mapValues { (_, list) -> list.sumOf { it.quantity } }
+
+                    qtyByProductId.forEach { (pid, soldQty) ->
+                        val pSnap = productSnaps[pid]
+                        val pRef = productRefs[pid]
+                        if (pSnap != null && pRef != null && pSnap.exists()) {
+                            val currentStock = (pSnap.getLong("stockQuantity") ?: 0L).coerceAtLeast(0L)
+                            if (currentStock > 0L && soldQty > 0L) {
+                                val deductAmount = minOf(currentStock, soldQty)
+                                val newStock = currentStock - deductAmount
+                                val pCode = (pSnap.getLong("code") ?: 1L).coerceAtLeast(1L)
+                                val pName = (pSnap.getString("name") ?: "کالا").take(120)
+
+                                tx.update(
+                                    pRef,
+                                    mapOf(
+                                        "stockQuantity" to newStock,
+                                        "updatedAt" to FieldValue.serverTimestamp(),
+                                    )
+                                )
+                                val mvRef = stockMovementsCol(uid).document()
+                                tx.set(
+                                    mvRef,
+                                    mapOf(
+                                        "userId" to uid,
+                                        "productId" to pid,
+                                        "productCode" to pCode,
+                                        "productName" to pName,
+                                        "movementType" to MovementType.OUT.code,
+                                        "quantity" to deductAmount,
+                                        "resultingStock" to newStock,
+                                        "note" to "فروش فاکتور شماره $invoiceNum ($cleanBuyer)".take(120),
+                                        "createdAt" to FieldValue.serverTimestamp(),
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Register linked receivable check when paying by check
+                val linkedCheckId = if (checkRef != null) {
+                    val checkNote = if (cleanNote.isNotBlank()) {
+                        "فاکتور #$invoiceNum - $cleanNote"
+                    } else {
+                        "فاکتور فروش شماره $invoiceNum"
+                    }.take(120)
+
+                    tx.set(
+                        checkRef,
+                        mapOf(
+                            "userId" to uid,
+                            "checkNumber" to cleanCheckNum,
+                            "checkType" to CheckType.RECEIVABLE.code,
+                            "partyName" to cleanBuyer.take(80),
+                            "bankName" to cleanBank,
+                            "amountRial" to totalRial,
+                            "dueDateEpochMillis" to safeCheckDueMillis,
+                            "dueDateLabel" to cleanCheckDueLabel,
+                            "status" to CheckStatus.PENDING.code,
+                            "alertDaysBefore" to safeAlertDays,
+                            "note" to checkNote,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                    checkRef.id
+                } else {
+                    ""
+                }
+
+                // 5. Save the sale invoice document
+                tx.set(
+                    saleRef,
+                    mapOf(
+                        "userId" to uid,
+                        "invoiceNumber" to invoiceNum,
+                        "buyerName" to cleanBuyer,
+                        "buyerPhone" to cleanPhone,
+                        "items" to cleanItems.map { it.toMap() },
+                        "totalRial" to totalRial,
+                        "paymentMethod" to paymentMethod.code,
+                        "linkedCheckId" to linkedCheckId,
+                        "checkNumber" to cleanCheckNum,
+                        "checkBankName" to cleanBank,
+                        "checkDueDateEpochMillis" to safeCheckDueMillis,
+                        "checkDueDateLabel" to cleanCheckDueLabel,
+                        "saleDateEpochMillis" to safeSaleDate,
+                        "note" to cleanNote,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+
+                SaleInvoice(
+                    id = saleRef.id,
+                    userId = uid,
+                    invoiceNumber = invoiceNum,
+                    buyerName = cleanBuyer,
+                    buyerPhone = cleanPhone,
+                    items = cleanItems,
+                    totalRial = totalRial,
+                    paymentMethod = paymentMethod.code,
+                    linkedCheckId = linkedCheckId,
+                    checkNumber = cleanCheckNum,
+                    checkBankName = cleanBank,
+                    checkDueDateEpochMillis = safeCheckDueMillis,
+                    checkDueDateLabel = cleanCheckDueLabel,
+                    saleDateEpochMillis = safeSaleDate,
+                    note = cleanNote,
+                )
+            }.await()
+
+            Result.success(createdInvoice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSale(
+        userId: String,
+        saleId: String,
+        buyerName: String,
+        buyerPhone: String,
+        items: List<SaleLineItem>,
+        paymentMethod: SalePaymentMethod,
+        checkNumber: String = "",
+        checkBankName: String = "",
+        checkDueDateEpochMillis: Long = 0L,
+        checkDueDateLabel: String = "",
+        checkAlertDaysBefore: Long = 2L,
+        saleDateEpochMillis: Long = System.currentTimeMillis(),
+        note: String = "",
+    ): Result<SaleInvoice> {
+        val docPath = "users/$userId/sales/$saleId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(saleId.isNotBlank())
+            val cleanBuyer = buyerName.trim().take(100)
+            require(cleanBuyer.isNotEmpty()) { "نام خریدار نمی‌تواند خالی باشد." }
+            val cleanPhone = PricingCalculator.normalizeDigits(buyerPhone).trim().take(30)
+            val cleanItems = items
+                .filter { it.productName.isNotBlank() && it.quantity > 0L && it.unitPriceRial > 0L }
+                .take(100)
+                .map { item ->
+                    val safeQty = item.quantity.coerceIn(1L, 10_000_000L)
+                    val safeUnit = item.unitPriceRial.coerceIn(1L, 10_000_000_000L)
+                    val safeTotal = (safeQty * safeUnit).coerceIn(1L, 100_000_000_000L)
+                    item.copy(
+                        productId = item.productId.take(128),
+                        productCode = item.productCode.coerceAtLeast(0L),
+                        productName = item.productName.trim().take(120),
+                        quantity = safeQty,
+                        unitPriceRial = safeUnit,
+                        lineTotalRial = safeTotal,
+                    )
+                }
+            require(cleanItems.isNotEmpty()) { "حداقل یک کالا باید در فاکتور ثبت شود." }
+
+            val totalRial = cleanItems.sumOf { it.lineTotalRial }.coerceIn(1L, 100_000_000_000L)
+            val cleanCheckNum = if (paymentMethod == SalePaymentMethod.CHECK) {
+                PricingCalculator.normalizeDigits(checkNumber).trim().take(40).also {
+                    require(it.isNotEmpty()) { "برای پرداخت چکی، شماره چک الزامی است." }
+                }
+            } else ""
+            val cleanBank = if (paymentMethod == SalePaymentMethod.CHECK) checkBankName.trim().take(60) else ""
+            val safeCheckDueMillis = if (paymentMethod == SalePaymentMethod.CHECK) checkDueDateEpochMillis.coerceAtLeast(0L) else 0L
+            val cleanCheckDueLabel = if (paymentMethod == SalePaymentMethod.CHECK) {
+                checkDueDateLabel.trim().ifBlank { "سررسید ثبت‌شده" }.take(40)
+            } else ""
+            val safeAlertDays = checkAlertDaysBefore.coerceIn(0L, 30L)
+            val safeSaleDate = saleDateEpochMillis.coerceAtLeast(0L)
+            val cleanNote = note.trim().take(200)
+
+            val saleRef = salesCol(uid).document(saleId)
+            val newCheckRefIfNeeded = if (paymentMethod == SalePaymentMethod.CHECK) checksCol(uid).document() else null
+
+            val updatedInvoice = db.runTransaction { tx ->
+                // 1. Reads first
+                val saleSnap = tx.get(saleRef)
+                require(saleSnap.exists()) { "فاکتور فروش یافت نشد." }
+                val existingInvoiceNumber = (saleSnap.getLong("invoiceNumber") ?: 1L).coerceAtLeast(1L)
+                val existingLinkedCheckId = saleSnap.getString("linkedCheckId").orEmpty()
+                val existingCheckRef = existingLinkedCheckId.takeIf(String::isNotBlank)?.let { checksCol(uid).document(it) }
+                val existingCheckSnap = existingCheckRef?.let { tx.get(it) }
+
+                // 2. Sync linked CheckEntry
+                val checkNote = if (cleanNote.isNotBlank()) {
+                    "فاکتور #$existingInvoiceNumber - $cleanNote"
+                } else {
+                    "فاکتور فروش شماره $existingInvoiceNumber"
+                }.take(120)
+
+                val finalLinkedCheckId = when (paymentMethod) {
+                    SalePaymentMethod.CHECK -> {
+                        if (existingCheckRef != null && existingCheckSnap != null && existingCheckSnap.exists()) {
+                            val currentStatus = existingCheckSnap.getString("status") ?: CheckStatus.PENDING.code
+                            tx.update(
+                                existingCheckRef,
+                                mapOf(
+                                    "checkNumber" to cleanCheckNum,
+                                    "checkType" to CheckType.RECEIVABLE.code,
+                                    "partyName" to cleanBuyer.take(80),
+                                    "bankName" to cleanBank,
+                                    "amountRial" to totalRial,
+                                    "dueDateEpochMillis" to safeCheckDueMillis,
+                                    "dueDateLabel" to cleanCheckDueLabel,
+                                    "status" to currentStatus,
+                                    "alertDaysBefore" to safeAlertDays,
+                                    "note" to checkNote,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                )
+                            )
+                            existingCheckRef.id
+                        } else {
+                            val targetCheckRef = newCheckRefIfNeeded!!
+                            tx.set(
+                                targetCheckRef,
+                                mapOf(
+                                    "userId" to uid,
+                                    "checkNumber" to cleanCheckNum,
+                                    "checkType" to CheckType.RECEIVABLE.code,
+                                    "partyName" to cleanBuyer.take(80),
+                                    "bankName" to cleanBank,
+                                    "amountRial" to totalRial,
+                                    "dueDateEpochMillis" to safeCheckDueMillis,
+                                    "dueDateLabel" to cleanCheckDueLabel,
+                                    "status" to CheckStatus.PENDING.code,
+                                    "alertDaysBefore" to safeAlertDays,
+                                    "note" to checkNote,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                )
+                            )
+                            targetCheckRef.id
+                        }
+                    }
+
+                    SalePaymentMethod.CASH -> {
+                        if (existingCheckRef != null && existingCheckSnap != null && existingCheckSnap.exists()) {
+                            tx.delete(existingCheckRef)
+                        }
+                        ""
+                    }
+                }
+
+                // 3. Update sale invoice document
+                tx.update(
+                    saleRef,
+                    mapOf(
+                        "buyerName" to cleanBuyer,
+                        "buyerPhone" to cleanPhone,
+                        "items" to cleanItems.map { it.toMap() },
+                        "totalRial" to totalRial,
+                        "paymentMethod" to paymentMethod.code,
+                        "linkedCheckId" to finalLinkedCheckId,
+                        "checkNumber" to cleanCheckNum,
+                        "checkBankName" to cleanBank,
+                        "checkDueDateEpochMillis" to safeCheckDueMillis,
+                        "checkDueDateLabel" to cleanCheckDueLabel,
+                        "saleDateEpochMillis" to safeSaleDate,
+                        "note" to cleanNote,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+
+                SaleInvoice(
+                    id = saleId,
+                    userId = uid,
+                    invoiceNumber = existingInvoiceNumber,
+                    buyerName = cleanBuyer,
+                    buyerPhone = cleanPhone,
+                    items = cleanItems,
+                    totalRial = totalRial,
+                    paymentMethod = paymentMethod.code,
+                    linkedCheckId = finalLinkedCheckId,
+                    checkNumber = cleanCheckNum,
+                    checkBankName = cleanBank,
+                    checkDueDateEpochMillis = safeCheckDueMillis,
+                    checkDueDateLabel = cleanCheckDueLabel,
+                    saleDateEpochMillis = safeSaleDate,
+                    note = cleanNote,
+                )
+            }.await()
+
+            Result.success(updatedInvoice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSale(
+        userId: String,
+        saleId: String,
+        deleteLinkedCheck: Boolean = false,
+    ): Result<String?> {
+        val docPath = "users/$userId/sales/$saleId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(saleId.isNotBlank())
+            val saleRef = salesCol(uid).document(saleId)
+
+            val removedCheckId = db.runTransaction { tx ->
+                val saleSnap = tx.get(saleRef)
+                val linkedId = saleSnap.getString("linkedCheckId").orEmpty()
+                val checkRef = if (deleteLinkedCheck && linkedId.isNotBlank()) {
+                    checksCol(uid).document(linkedId)
+                } else null
+                val checkSnap = checkRef?.let { tx.get(it) }
+
+                var deletedCheckId: String? = null
+                if (checkRef != null && checkSnap != null && checkSnap.exists()) {
+                    tx.delete(checkRef)
+                    deletedCheckId = linkedId
+                }
+                if (saleSnap.exists()) {
+                    tx.delete(saleRef)
+                }
+                deletedCheckId
+            }.await()
+
+            Result.success(removedCheckId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

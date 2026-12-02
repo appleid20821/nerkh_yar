@@ -232,4 +232,69 @@ test("Cross-user isolation holds for checks, reminders, and stock movements", as
       .doc("alice_chk")
       .delete()
   );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sales").get()
+  );
 });
+
+test("Owner can create and edit cash or check sales invoices while invalid edits fail", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("sales").get()
+  );
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const saleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("sales")
+    .doc("sale_1");
+
+  await assertSucceeds(
+    saleRef.set({
+      userId: ALICE_UID,
+      invoiceNumber: 1,
+      buyerName: "علی رضایی",
+      buyerPhone: "09121112233",
+      items: [
+        {
+          productId: "prod_1",
+          productCode: 1,
+          productName: "کفش اسپرت",
+          quantity: 2,
+          unitPriceRial: 1000000,
+          lineTotalRial: 2000000,
+        },
+      ],
+      totalRial: 2000000,
+      paymentMethod: "CHECK",
+      linkedCheckId: "chk_sale_1",
+      checkNumber: "554433",
+      checkBankName: "سامان",
+      checkDueDateEpochMillis: Date.now() + 86400000 * 10,
+      checkDueDateLabel: "۲۲ آذر ۱۴۰۵",
+      saleDateEpochMillis: Date.now(),
+      note: "پرداخت با چک صیادی",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    saleRef.update({
+      buyerName: "علی رضایی (ویرایش شده)",
+      totalRial: 2500000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invoice number cannot be changed
+  await assertFails(
+    saleRef.update({
+      invoiceNumber: 2,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+

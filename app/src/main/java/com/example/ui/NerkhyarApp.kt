@@ -23,8 +23,10 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.outlined.CurrencyExchange
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -76,6 +78,7 @@ import com.example.ui.screens.BulkAndSettingsScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.ChecksAndRemindersScreen
 import com.example.ui.screens.RateControlScreen
+import com.example.ui.screens.SalesScreen
 import com.example.ui.theme.SeasonTheme
 import com.example.ui.viewmodel.StoreDashboardData
 import com.example.ui.viewmodel.StoreViewModel
@@ -84,6 +87,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 const val ROUTE_CATALOG = "catalog"
+const val ROUTE_SALES = "sales"
 const val ROUTE_RATE = "rate"
 const val ROUTE_CHECKS = "checks"
 const val ROUTE_TOOLS = "tools"
@@ -94,15 +98,17 @@ private enum class StoreTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    CATALOG(ROUTE_CATALOG, "کالا و انبار", Icons.Filled.Inventory2, Icons.Outlined.Inventory2),
-    RATE(ROUTE_RATE, "نرخ دلار", Icons.Filled.CurrencyExchange, Icons.Outlined.CurrencyExchange),
-    CHECKS(ROUTE_CHECKS, "چک و یادآور", Icons.AutoMirrored.Filled.EventNote, Icons.AutoMirrored.Outlined.EventNote),
-    TOOLS(ROUTE_TOOLS, "گروهی و تنظیمات", Icons.AutoMirrored.Filled.PlaylistAdd, Icons.AutoMirrored.Outlined.PlaylistAdd),
+    CATALOG(ROUTE_CATALOG, "کالا", Icons.Filled.Inventory2, Icons.Outlined.Inventory2),
+    SALES(ROUTE_SALES, "فروش", Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong),
+    RATE(ROUTE_RATE, "دلار", Icons.Filled.CurrencyExchange, Icons.Outlined.CurrencyExchange),
+    CHECKS(ROUTE_CHECKS, "چک‌ها", Icons.AutoMirrored.Filled.EventNote, Icons.AutoMirrored.Outlined.EventNote),
+    TOOLS(ROUTE_TOOLS, "تنظیمات", Icons.AutoMirrored.Filled.PlaylistAdd, Icons.AutoMirrored.Outlined.PlaylistAdd),
 }
 
 private enum class BarcodeScanTarget {
     SEARCH_CATALOG,
     FILL_PRODUCT_EDITOR,
+    ADD_TO_SALE,
 }
 
 @Composable
@@ -143,6 +149,7 @@ fun NerkhyarStoreShell(
 
     var stockMovementProduct by remember { mutableStateOf<Product?>(null) }
     var barcodeScanTarget by remember { mutableStateOf<BarcodeScanTarget?>(null) }
+    var scannedBarcodeForSale by remember { mutableStateOf<String?>(null) }
 
     var showQuickRateSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
@@ -387,6 +394,50 @@ fun NerkhyarStoreShell(
                                     )
                                 }
 
+                                StoreTab.SALES -> {
+                                    SalesScreen(
+                                        data = data,
+                                        isSaving = isMutating,
+                                        scannedBarcodeForSale = scannedBarcodeForSale,
+                                        onClearScannedBarcodeForSale = { scannedBarcodeForSale = null },
+                                        onRequestScanBarcodeForSale = {
+                                            barcodeScanTarget = BarcodeScanTarget.ADD_TO_SALE
+                                        },
+                                        onSearchChange = viewModel::onSalesSearchQueryChange,
+                                        onSelectPaymentFilter = viewModel::onSalesPaymentFilterSelected,
+                                        onSaveSale = { editId, buyerName, buyerPhone, items, paymentMethod, checkNumber, checkBankName, checkDueMillis, checkDueLabel, alertDays, saleDateMillis, note, deductStock, onSaved ->
+                                            viewModel.saveSale(
+                                                editingSaleId = editId,
+                                                buyerName = buyerName,
+                                                buyerPhone = buyerPhone,
+                                                items = items,
+                                                paymentMethod = paymentMethod,
+                                                checkNumber = checkNumber,
+                                                checkBankName = checkBankName,
+                                                checkDueDateEpochMillis = checkDueMillis,
+                                                checkDueDateLabel = checkDueLabel,
+                                                checkAlertDaysBefore = alertDays,
+                                                saleDateEpochMillis = saleDateMillis,
+                                                note = note,
+                                                deductStock = deductStock,
+                                                onSaved = onSaved,
+                                            )
+                                        },
+                                        onDeleteSale = { sale, deleteCheck ->
+                                            viewModel.deleteSale(
+                                                sale = sale,
+                                                deleteLinkedCheck = deleteCheck,
+                                                onDeletedCheckId = { deletedCheckId ->
+                                                    AlertNotificationManager.cancelCheckWork(context, deletedCheckId)
+                                                },
+                                            )
+                                        },
+                                        onShowMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
+                                    )
+                                }
+
                                 StoreTab.RATE -> {
                                     RateControlScreen(
                                         data = data,
@@ -555,10 +606,10 @@ fun NerkhyarStoreShell(
                             if (barcodeScanTarget != null) {
                                 val targetMode = barcodeScanTarget!!
                                 BarcodeScannerDialog(
-                                    title = if (targetMode == BarcodeScanTarget.SEARCH_CATALOG) {
-                                        "اسکن بارکد برای جستجو"
-                                    } else {
-                                        "اسکن بارکد برای محصول"
+                                    title = when (targetMode) {
+                                        BarcodeScanTarget.SEARCH_CATALOG -> "اسکن بارکد برای جستجو"
+                                        BarcodeScanTarget.FILL_PRODUCT_EDITOR -> "اسکن بارکد برای محصول"
+                                        BarcodeScanTarget.ADD_TO_SALE -> "اسکن بارکد برای افزودن به فاکتور"
                                     },
                                     onBarcodeScanned = { scannedCode ->
                                         barcodeScanTarget = null
@@ -568,6 +619,9 @@ fun NerkhyarStoreShell(
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar("بارکد اسکن شد: $scannedCode")
                                                 }
+                                            }
+                                            BarcodeScanTarget.ADD_TO_SALE -> {
+                                                scannedBarcodeForSale = scannedCode
                                             }
                                             BarcodeScanTarget.SEARCH_CATALOG -> {
                                                 viewModel.onSearchQueryChange(scannedCode)

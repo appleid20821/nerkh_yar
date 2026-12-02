@@ -51,6 +51,7 @@ service cloud.firestore {
              data.nextProductCode is int &&
              data.nextProductCode >= 1 &&
              data.nextProductCode <= 10000000 &&
+             (!('nextInvoiceNumber' in data) || (data.nextInvoiceNumber is int && data.nextInvoiceNumber >= 1 && data.nextInvoiceNumber <= 10000000)) &&
              isValidTimestamp(data.rateUpdatedAt) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -179,6 +180,44 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    // Validation helper: SaleInvoice
+    function isValidSaleInvoice(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.invoiceNumber is int &&
+             data.invoiceNumber >= 1 &&
+             data.invoiceNumber <= 10000000 &&
+             data.buyerName is string &&
+             data.buyerName.size() >= 1 &&
+             data.buyerName.size() <= 100 &&
+             data.buyerPhone is string &&
+             data.buyerPhone.size() <= 30 &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 100 &&
+             data.totalRial is int &&
+             data.totalRial >= 1 &&
+             data.totalRial <= 100000000000 &&
+             data.paymentMethod is string &&
+             data.paymentMethod in ['CASH', 'CHECK'] &&
+             data.linkedCheckId is string &&
+             data.linkedCheckId.size() <= 128 &&
+             data.checkNumber is string &&
+             data.checkNumber.size() <= 40 &&
+             data.checkBankName is string &&
+             data.checkBankName.size() <= 60 &&
+             data.checkDueDateEpochMillis is int &&
+             data.checkDueDateEpochMillis >= 0 &&
+             data.checkDueDateLabel is string &&
+             data.checkDueDateLabel.size() <= 40 &&
+             data.saleDateEpochMillis is int &&
+             data.saleDateEpochMillis >= 0 &&
+             data.note is string &&
+             data.note.size() <= 200 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // Store settings document (/users/{userId}/settings/store)
     match /users/{userId}/settings/{settingId} {
       allow get: if isOwner(userId) && isValidId(settingId);
@@ -192,7 +231,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'storeName', 'currentUsdRateRial', 'previousUsdRateRial',
-                         'roundingStepRial', 'nextProductCode', 'rateUpdatedAt', 'createdAt', 'updatedAt'
+                         'roundingStepRial', 'nextProductCode', 'nextInvoiceNumber',
+                         'rateUpdatedAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidStoreSettings(incoming(), userId);
 
@@ -202,8 +242,10 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().nextProductCode >= existing().nextProductCode &&
+                       (!('nextInvoiceNumber' in existing()) || ('nextInvoiceNumber' in incoming() && incoming().nextInvoiceNumber >= existing().nextInvoiceNumber)) &&
                        (
                          incoming().diff(existing()).affectedKeys().hasOnly(['nextProductCode', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceNumber', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['currentUsdRateRial', 'previousUsdRateRial', 'rateUpdatedAt', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'roundingStepRial', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
@@ -363,6 +405,43 @@ service cloud.firestore {
                        );
 
       allow delete: if isOwner(userId) && isValidId(reminderId);
+    }
+
+    // Sales & customer invoices (/users/{userId}/sales/{saleId})
+    match /users/{userId}/sales/{saleId} {
+      allow get: if isOwner(userId) && isValidId(saleId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(saleId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'invoiceNumber', 'buyerName', 'buyerPhone', 'items', 'totalRial',
+                         'paymentMethod', 'linkedCheckId', 'checkNumber', 'checkBankName',
+                         'checkDueDateEpochMillis', 'checkDueDateLabel', 'saleDateEpochMillis',
+                         'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'invoiceNumber', 'buyerName', 'buyerPhone', 'items', 'totalRial',
+                         'paymentMethod', 'linkedCheckId', 'checkNumber', 'checkBankName',
+                         'checkDueDateEpochMillis', 'checkDueDateLabel', 'saleDateEpochMillis',
+                         'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSaleInvoice(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(saleId) &&
+                       isValidSaleInvoice(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().invoiceNumber == existing().invoiceNumber &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'buyerName', 'buyerPhone', 'items', 'totalRial',
+                         'paymentMethod', 'linkedCheckId', 'checkNumber', 'checkBankName',
+                         'checkDueDateEpochMillis', 'checkDueDateLabel', 'saleDateEpochMillis',
+                         'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(saleId);
     }
   }
 }

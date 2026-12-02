@@ -23,6 +23,7 @@ data class StoreSettings(
     val previousUsdRateRial: Long = 3_000_000L,
     val roundingStepRial: Long = 1L,
     val nextProductCode: Long = 1L,
+    val nextInvoiceNumber: Long = 1L,
     @ServerTimestamp val rateUpdatedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -177,6 +178,77 @@ data class StoreReminder(
         if (completed) return false
         val daysLeft = PersianDateUtils.daysBetweenLocalDates(nowMillis, remindAtEpochMillis)
         return daysLeft <= 0L
+    }
+}
+
+enum class SalePaymentMethod(val code: String, val labelFa: String) {
+    CASH("CASH", "نقدی"),
+    CHECK("CHECK", "چکی");
+
+    companion object {
+        fun fromCode(raw: String): SalePaymentMethod =
+            entries.firstOrNull { it.code == raw } ?: CASH
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SaleLineItem(
+    val productId: String = "",
+    val productCode: Long = 0L,
+    val productName: String = "",
+    val quantity: Long = 1L,
+    val unitPriceRial: Long = 0L,
+    val lineTotalRial: Long = 0L,
+) {
+    fun toMap(): Map<String, Any> = mapOf(
+        "productId" to productId,
+        "productCode" to productCode,
+        "productName" to productName,
+        "quantity" to quantity,
+        "unitPriceRial" to unitPriceRial,
+        "lineTotalRial" to lineTotalRial,
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SaleInvoice(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val invoiceNumber: Long = 1L,
+    val buyerName: String = "",
+    val buyerPhone: String = "",
+    val items: List<SaleLineItem> = emptyList(),
+    val totalRial: Long = 0L,
+    val paymentMethod: String = SalePaymentMethod.CASH.code,
+    val linkedCheckId: String = "",
+    val checkNumber: String = "",
+    val checkBankName: String = "",
+    val checkDueDateEpochMillis: Long = 0L,
+    val checkDueDateLabel: String = "",
+    val saleDateEpochMillis: Long = 0L,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromCode(paymentMethod)
+
+    fun totalQuantity(): Long = items.sumOf { it.quantity.coerceAtLeast(0L) }
+
+    fun matchesSearchQuery(rawQuery: String): Boolean {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return true
+        val normalizedQuery = PricingCalculator.normalizeDigits(trimmed).removePrefix("#")
+        val normalizedPhone = PricingCalculator.normalizeDigits(buyerPhone)
+        val normalizedCheck = PricingCalculator.normalizeDigits(checkNumber)
+
+        return buyerName.contains(trimmed, ignoreCase = true) ||
+            buyerPhone.contains(trimmed, ignoreCase = true) ||
+            (normalizedQuery.isNotEmpty() && normalizedPhone.contains(normalizedQuery, ignoreCase = true)) ||
+            (normalizedQuery.isNotEmpty() && invoiceNumber.toString().contains(normalizedQuery)) ||
+            (normalizedQuery.isNotEmpty() && normalizedCheck.contains(normalizedQuery, ignoreCase = true)) ||
+            items.any { it.productName.contains(trimmed, ignoreCase = true) }
     }
 }
 

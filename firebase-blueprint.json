@@ -29,6 +29,10 @@
           "type": "integer",
           "description": "Next sequential product code starting from 1."
         },
+        "nextInvoiceNumber": {
+          "type": "integer",
+          "description": "Next sequential sale invoice number starting from 1."
+        },
         "rateUpdatedAt": {
           "type": "string",
           "format": "date-time",
@@ -348,6 +352,60 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SaleInvoice": {
+      "title": "SaleInvoice",
+      "description": "Customer sales invoice with itemized products, cash or linked check payment, and searchable history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "invoiceNumber": { "type": "integer" },
+        "buyerName": { "type": "string" },
+        "buyerPhone": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "productId": { "type": "string" },
+              "productCode": { "type": "integer" },
+              "productName": { "type": "string" },
+              "quantity": { "type": "integer" },
+              "unitPriceRial": { "type": "integer" },
+              "lineTotalRial": { "type": "integer" }
+            }
+          }
+        },
+        "totalRial": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "CHECK"] },
+        "linkedCheckId": { "type": "string" },
+        "checkNumber": { "type": "string" },
+        "checkBankName": { "type": "string" },
+        "checkDueDateEpochMillis": { "type": "integer" },
+        "checkDueDateLabel": { "type": "string" },
+        "saleDateEpochMillis": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "invoiceNumber",
+        "buyerName",
+        "buyerPhone",
+        "items",
+        "totalRial",
+        "paymentMethod",
+        "linkedCheckId",
+        "checkNumber",
+        "checkBankName",
+        "checkDueDateEpochMillis",
+        "checkDueDateLabel",
+        "saleDateEpochMillis",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -386,6 +444,12 @@
         "$ref": "#/entities/StoreReminder"
       },
       "description": "Custom reminders for specific dates."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": {
+        "$ref": "#/entities/SaleInvoice"
+      },
+      "description": "Customer sales invoices with cash or linked check settlement."
     }
   }
 }
