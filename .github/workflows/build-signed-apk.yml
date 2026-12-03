@@ -33,19 +33,26 @@ jobs:
           test -n "$KEYSTORE_BASE64" || (echo "Missing KEYSTORE_BASE64 repository secret" && exit 1)
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nerkh-yar-upload.jks"
 
-      - name: Build signed release APK
+      - name: Locate gradlew and build signed release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/nerkh-yar-upload.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon :app:assembleRelease
+          ls -la
+          GRADLEW_PATH=$(find . -maxdepth 3 -name "gradlew" -type f | head -n 1)
+          if [ -z "$GRADLEW_PATH" ]; then
+            echo "gradlew not found in repository. Check if gradlew is ignored in .gitignore or missing."
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$GRADLEW_PATH")
+          chmod +x "$GRADLEW_PATH"
+          (cd "$PROJECT_DIR" && ./gradlew --no-daemon :app:assembleRelease)
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: nerkh-yar-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: "**/app/build/outputs/apk/release/*.apk"
           if-no-files-found: error
           retention-days: 30
